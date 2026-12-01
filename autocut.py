@@ -37,6 +37,8 @@ DEFAULTS = {
     "clips": {"count_min": 5, "count_max": 15, "length_min": 30, "length_max": 60,
               "model": "claude-opus-5-5", "channel_info": "", "shape": "tate"},
     "crop": {"follow": True},
+    "effects": {"auto": False, "allowed": [17, 21, 22, 23, 28, 30, 32, 40], "strength": "中",
+                "max_types": 3, "max_transitions": 3, "style": 0},
     "dance": {"count_min": 5, "count_max": 12, "length_min": 20, "length_max": 45,
               "weight_loud": 1.0, "weight_beat": 1.0, "weight_motion": 1.0},
     "title": {"enabled": True, "seconds": 2.0, "size": 96, "color": "#FFE600", "outline": "#000000",

@@ -33,7 +33,8 @@ LOOK_SCHEMA = """{
   "title":    {"size": 数字, "color": "#RRGGBB", "outline": "#RRGGBB", "outline_width": 数字,
                "band": "#RRGGBBAA か 空文字", "position_tate": 数字, "position_yoko": 数字, "seconds": 数字},
   "subtitle": {"size": 数字, "color": "#RRGGBB", "outline": "#RRGGBB", "outline_width": 数字,
-               "band": "#RRGGBBAA か 空文字", "position_tate": 数字, "position_yoko": 数字, "max_chars": 数字}
+               "band": "#RRGGBBAA か 空文字", "position_tate": 数字, "position_yoko": 数字, "max_chars": 数字},
+  "effects":  {"allowed": [下の一覧の番号], "strength": "弱 か 中 か 強", "style": 38 か 0}
 }"""
 
 PROMPT_HEAD = """\
@@ -52,6 +53,11 @@ PROMPT_HEAD = """\
 - ズーム・パン・トランジションの種類と頻度（静止画から分かる範囲で）
 - 構成: 最初の3秒で何を見せているか、終わり方
 - 音: 音量感
+- エフェクト: 次の一覧のうち、参考動画で使われている（または雰囲気に合う）ものを選ぶ。
+  17 パンチズーム / 21 スムーズプッシュイン / 22 ワイドプルアウト / 23 ダイナミックチルト /
+  28 フラッシュカット / 30 スピントランジション / 32 ズームスルー / 40 デジタルグリッチ /
+  38 フィルムロール（様式。フィルム風の動画のときだけ style に 38、それ以外は 0）
+  使われている強さの印象を strength に（弱・中・強）
 
 ルールは、次に別の動画を編集するときにそのまま当てはめられるよう、具体的な数値（秒・px・色コード）で書いてください。
 動画によって違うところは、多い方の傾向を採用し、その旨を書いてください。
@@ -232,6 +238,8 @@ def tempo_settings(results: list) -> dict:
 
 
 def toml_value(v) -> str:
+    if isinstance(v, (list, tuple)):
+        return "[" + ", ".join(toml_value(x) for x in v) + "]"
     if isinstance(v, bool):
         return "true" if v else "false"
     if isinstance(v, (int, float)):
@@ -258,6 +266,25 @@ LOOK_KEYS = {
     "subtitle": {"size": int, "color": str, "outline": str, "outline_width": int, "band": str,
                  "position_tate": float, "position_yoko": float, "max_chars": int},
 }
+
+
+def clean_effects(raw: dict) -> dict:
+    import effects
+    fx = raw.get("effects") or {}
+    out = {}
+    try:
+        allowed = [int(x) for x in fx.get("allowed", []) if int(x) in effects.AUTO and int(x) != 38]
+    except (TypeError, ValueError):
+        allowed = []
+    if allowed:
+        out["allowed"] = allowed
+    if str(fx.get("strength", "")).strip() in effects.STRENGTH:
+        out["strength"] = str(fx["strength"]).strip()
+    try:
+        out["style"] = 38 if int(fx.get("style", 0) or 0) == 38 else 0
+    except (TypeError, ValueError):
+        pass
+    return out
 
 
 def clean_look(raw: dict) -> dict:
@@ -324,7 +351,8 @@ def main(argv=None) -> int:
             raise AutocutError("コピーされている内容が、Claude の返事（JSON）ではないようです。\n"
                                "返事のコードブロック右上の「コピー」を押してから、もう一度実行してください。")
         look = clean_look(raw)
-        sections = {"silence": tempo_settings(results), "title": look["title"], "subtitle": look["subtitle"]}
+        sections = {"silence": tempo_settings(results), "title": look["title"], "subtitle": look["subtitle"],
+                    "effects": clean_effects(raw)}
         rules_toml = RULES_DIR / "rules.toml"
         if rules_toml.exists():
             rules_toml.replace(RULES_DIR / "rules_old.toml")

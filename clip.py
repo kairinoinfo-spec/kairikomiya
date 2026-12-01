@@ -650,7 +650,28 @@ def write_follow_cmds(work_dir: Path, shape: str, follow: list, W: int, cw: int)
     return str(path).replace("\\", "/").replace("'", "")
 
 
-def export_clips(src: Path, meta: dict, clips: list, out_dir: Path, cfg: dict, segments=None) -> list:
+def clip_effects(clip: dict, src: Path, meta: dict, cfg: dict, subs: list, fx_dir: Path) -> list:
+    """クリップにかけるエフェクトを決める。手で直した一覧があればそれを使う"""
+    import effects
+    fx_dir.mkdir(exist_ok=True)
+    path = fx_dir / "{}_{:02d}_エフェクト.csv".format(autocut.base_stem(src, "_clips"), clip["no"])
+    span = {"start": round(clip["start"], 2), "end": round(clip["end"], 2)}
+    entries = effects.read_csv(path, span)
+    if entries is not None:
+        print("  エフェクト: {} を使います".format(path.name))
+    else:
+        length = clip["end"] - clip["start"]
+        kind = "talk" if subs else "music"
+        cuts = scene_cuts(src, meta, clip["start"], length)
+        beats = effects.onsets(src, meta, clip["start"], length)
+        entries = effects.plan(length, kind, cfg["effects"], cuts, beats, subs)
+        effects.write_csv(path, entries, span)
+    print("  エフェクト: " + effects.describe(entries))
+    return entries
+
+
+def export_clips(src: Path, meta: dict, clips: list, out_dir: Path, cfg: dict, segments=None,
+                 use_effects: bool = False) -> list:
     import tempfile
     import telop
     out_dir.mkdir(exist_ok=True)
@@ -662,6 +683,7 @@ def export_clips(src: Path, meta: dict, clips: list, out_dir: Path, cfg: dict, s
         print("▶ {:02d} {}（{}〜{}、{:.0f}秒）".format(
             clip["no"], clip["title"], fmt_clock(clip["start"]), fmt_clock(clip["end"]), length))
         subs = clip_subtitles(clip, segments, out_dir.parent / "字幕", src, cfg)
+        fx = clip_effects(clip, src, meta, cfg, subs, out_dir.parent / "エフェクト") if use_effects else []
         targets = [(name,) + SHAPES[name] for name in clip["shapes"]]
         # 元の映像と形が違うときだけ、どこを切り出すか決める必要がある
         needs_crop = any(tw * meta["height"] != th * meta["width"] for _, _, tw, th in targets)
@@ -687,6 +709,9 @@ def export_clips(src: Path, meta: dict, clips: list, out_dir: Path, cfg: dict, s
                                 "crop@follow={}:{}:{}:{}".format(cw, ch, x, y)]
             vf = (["fps={}/{}".format(fps.numerator, fps.denominator)] + hdr
                   + crop_filters + ["scale={}:{}".format(tw, th), "setsar=1"])
+            if fx:
+                import effects
+                vf += effects.filters(fx, tw, th)  # 字幕やタイトルは、エフェクトのあとに重ねる（文字は揺らさない）
             dst = out_dir / "{}_{:02d}_{}_{}.mp4".format(autocut.base_stem(src, "_clips"), clip["no"], safe_name(clip["title"]), label)
             print("  {}（{}x{}）".format(label, tw, th))
             inputs = ["-ss", "{:.3f}".format(clip["start"]), "-t", "{:.3f}".format(length), "-i", str(src)]
@@ -731,6 +756,8 @@ def main(argv=None) -> int:
                    help="一覧で「はい」の候補を書き出す。形は tate（縦 9:16）/ yoko（横 16:9）/ square（1:1）/ feed（4:5）。"
                         "複数並べると全部作る。省略すると config.toml の shape")
     p.add_argument("--no-subs", action="store_true", help="（--export のとき）字幕を入れない")
+    p.add_argument("--effects", action="store_true",
+                   help="（--export のとき）エフェクト・ルールにしたがって、エフェクトを自動でかける")
     p.add_argument("--list", type=Path, help="（--export のとき）別の場所に保存した候補の一覧（CSV）を使う")
     p.add_argument("--redo", action="store_true", help="（API を使う場合）候補の一覧がすでにあっても、AIに選び直してもらう")
     args = p.parse_args(argv)
@@ -758,7 +785,12 @@ def main(argv=None) -> int:
         segments = None
         if transcript_json.exists() and not args.no_subs:
             segments = json.loads(transcript_json.read_text(encoding="utf-8"))
-        made = export_clips(src, meta, clips, out_dir / "書き出し", cfg, segments)
+        use_fx = args.effects or bool(cfg["effects"].get("auto", False))
+        if use_fx:
+            import effects
+            ensure_module("numpy")
+            print("  エフェクトを自動でかけます（" + effects.NOTE_18 + "）")
+        made = export_clips(src, meta, clips, out_dir / "書き出し", cfg, segments, use_effects=use_fx)
         print("✔ {} 本の動画ができました: {}".format(len(made), out_dir / "書き出し"))
         print("  投稿用テキスト: {}_投稿用テキスト.txt（同じフォルダ）".format(autocut.base_stem(src, "_clips")))
         if segments:
