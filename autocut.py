@@ -97,27 +97,41 @@ def _parse_simple_toml(text: str) -> dict:
     return data
 
 
-def load_config(path: Path | None) -> dict:
-    config = {k: dict(v) for k, v in DEFAULTS.items()}
-    if path is None:
-        path = HERE / "config.toml"
-        if not path.exists():
-            return config
-    elif not path.exists():
-        raise AutocutError(f"設定ファイルが見つかりません: {path}")
+# 参考動画から作った編集ルール（ツールを入れ替えても消えないよう、ツールのフォルダの外に置く）
+RULES_DIR = HERE.parent / "編集ルール"
+_RULES_NOTICE = []
+
+
+def read_toml(path: Path) -> dict:
     text = path.read_text(encoding="utf-8")
     try:
         import tomllib  # Python 3.11 以降
 
         try:
-            loaded = tomllib.loads(text)
+            return tomllib.loads(text)
         except tomllib.TOMLDecodeError as e:
             raise AutocutError(f"設定ファイル {path.name} の書き方に間違いがあります: {e}")
     except ImportError:
-        loaded = _parse_simple_toml(text)
-    for section, values in loaded.items():
-        if isinstance(values, dict):
-            config.setdefault(section, {}).update(values)
+        return _parse_simple_toml(text)
+
+
+def load_config(path: Path | None, use_rules: bool = True) -> dict:
+    config = {k: dict(v) for k, v in DEFAULTS.items()}
+    if path is None:
+        path = HERE / "config.toml"
+    elif not path.exists():
+        raise AutocutError(f"設定ファイルが見つかりません: {path}")
+    layers = [path] if path.exists() else []
+    rules = RULES_DIR / "rules.toml"
+    if use_rules and rules.exists():
+        layers.append(rules)  # 編集ルールは config.toml より優先する
+        if not _RULES_NOTICE:
+            print("▶ 編集ルールを使います: " + str(rules) + "（使わないときは、このファイルを別の場所に移す）")
+            _RULES_NOTICE.append(True)
+    for layer in layers:
+        for section, values in read_toml(layer).items():
+            if isinstance(values, dict):
+                config.setdefault(section, {}).update(values)
     return config
 
 

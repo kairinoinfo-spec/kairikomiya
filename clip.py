@@ -480,23 +480,25 @@ def two_people(track: list, width_frac: float):
 
 
 def scene_cuts(src: Path, meta: dict, start: float, length: float) -> list:
-    """カメラの切り替え（画面全体が一気に変わる瞬間）の時間を、start からの秒で返す"""
+    """カメラの切り替え（画面全体が一気に変わる瞬間）の時間を、start からの秒で返す。
+    明るさが同じでも色が違えば見つけられるよう、色も含めて比べる"""
     try:
         import numpy as np
     except ImportError:
         return []
-    w = 96
+    w = 64
     h = max(2, int(round(meta["height"] * w / meta["width"] / 2)) * 2)
     r = subprocess.run(["ffmpeg", "-v", "error", "-ss", "{:.3f}".format(start), "-t", "{:.3f}".format(length),
                         "-i", str(src), "-map", "0:{}".format(meta["video_index"]),
-                        "-vf", "fps=10,scale={}:{}".format(w, h), "-f", "rawvideo", "-pix_fmt", "gray", "-"],
+                        "-vf", "fps=10,scale={}:{}".format(w, h), "-f", "rawvideo", "-pix_fmt", "rgb24", "-"],
                        stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    count = len(r.stdout) // (w * h)
+    size = w * h * 3
+    count = len(r.stdout) // size
     if r.returncode != 0 or count < 3:
         return []
-    f = np.frombuffer(r.stdout[:count * w * h], dtype=np.uint8).reshape(count, h, w).astype(np.int16)
-    diff = np.abs(f[1:] - f[:-1]).mean(axis=(1, 2))
-    level = max(30.0, float(np.median(diff)) * 6)
+    f = np.frombuffer(r.stdout[:count * size], dtype=np.uint8).reshape(count, h, w, 3).astype(np.int16)
+    diff = np.abs(f[1:] - f[:-1]).mean(axis=(1, 2, 3))
+    level = max(20.0, float(np.median(diff)) * 6)
     return [(i + 1) * 0.1 for i in np.nonzero(diff > level)[0]]
 
 
