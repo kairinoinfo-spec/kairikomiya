@@ -47,6 +47,9 @@ YEN_PER_DOLLAR = 150
 # AI が安全上の理由で応答を止めたとき、別モデルで自動的にやり直す機能に対応しているモデル
 FALLBACK_MODELS = ("claude-opus-5-5", "claude-sonnet-5-5", "claude-fable-5-2")
 
+# この長さ（秒）までの動画は、候補を作らなくても、動画全体を1本として書き出せる
+WHOLE_MAX = 90
+
 CSV_COLUMNS = ["番号", "使う", "開始", "終了", "長さ(秒)", "形", "位置", "タイトル案", "冒頭のセリフ",
                "要約", "選んだ理由", "説明文", "ハッシュタグ"]
 
@@ -776,12 +779,39 @@ def main(argv=None) -> int:
         csv_path = args.list.expanduser() if args.list else out_dir / (autocut.base_stem(src, "_clips") + "_candidates.csv")
         print("▶ 動画を調べています: " + src.name)
         meta = autocut.probe(src)
+        transcript_json = out_dir / (autocut.base_stem(src, "_clips") + "_transcript.json")
+        if not csv_path.exists() and not args.list:
+            if meta["duration"] > WHOLE_MAX:
+                raise AutocutError(
+                    "候補の一覧がまだありません: {}\n"
+                    "長い動画は、先に切り抜き候補を作ってください。\n"
+                    "  喋りの動画: いまのコマンドから  --export {} {} を消して実行（文字起こし→Claude に選んでもらう）\n"
+                    "  ダンス・ライブ: いまのコマンドから  --export {} {} を消して、代わりに  --dance  を足して実行".format(
+                        csv_path, " ".join(args.export), "--effects" if args.effects else "",
+                        " ".join(args.export), "--effects" if args.effects else ""))
+            # 短い動画は、動画全体を1本のリールとして書き出す
+            print("  短い動画（{}）なので、動画全体を1本として書き出します".format(fmt_clock(meta["duration"])))
+            out_dir.mkdir(exist_ok=True)
+            import speech
+            if not transcript_json.exists() and not args.no_subs and speech.whisper_exe():
+                try:
+                    segs = speech.transcribe(src, meta, cfg["transcribe"], prompt=speech.hint_text(cfg["transcribe"]))
+                except AutocutError as e:
+                    if "聞き取れません" not in str(e):
+                        raise
+                    segs = []  # 喋りのない動画（ダンスなど）
+                real = sum(len(x["text"]) for x in segs if not speech.is_hallucination(x["text"]))
+                if real / max(meta["duration"] / 60, 0.25) < 60:
+                    print("  喋りがほとんど聞き取れなかったので、字幕は付けません")
+                    segs = []
+                transcript_json.write_text(json.dumps(segs, ensure_ascii=False, indent=1), encoding="utf-8")
+            write_candidates_csv(csv_path, [{"start": 0.0, "end": meta["duration"], "title": "", "hook": "",
+                                             "summary": "", "reason": "動画全体", "description": "", "hashtags": ""}])
         clips = read_candidates_csv(csv_path, meta["duration"], shapes)
         if not clips:
             raise AutocutError("一覧に「使う」が「はい」の候補がありません: {}".format(csv_path))
         print("  {} 本を書き出します（一覧: {}）".format(len(clips), csv_path.name))
         out_dir.mkdir(exist_ok=True)
-        transcript_json = out_dir / (autocut.base_stem(src, "_clips") + "_transcript.json")
         segments = None
         if transcript_json.exists() and not args.no_subs:
             segments = json.loads(transcript_json.read_text(encoding="utf-8"))
