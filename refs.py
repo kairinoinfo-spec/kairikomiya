@@ -342,13 +342,18 @@ def main(argv=None) -> int:
         if not data_path.exists():
             raise AutocutError("先に、--paste を付けずに実行して解析してください。")
         results = json.loads(data_path.read_text(encoding="utf-8"))
-        text = cliptool.clipboard()
-        if text is None:
-            raise AutocutError("クリップボードを読めませんでした。")
-        try:
-            raw = json.loads(text[text.find("{"):text.rfind("}") + 1])
-        except ValueError:
-            raise AutocutError("コピーされている内容が、Claude の返事（JSON）ではないようです。\n"
+        def parse_rules(text):
+            try:
+                data = json.loads(text[text.find("{"):text.rfind("}") + 1])
+            except ValueError:
+                return None
+            return data if isinstance(data, dict) and ("title" in data or "subtitle" in data) else None
+
+        raw = parse_rules(cliptool.clipboard() or "")
+        if raw is None:
+            raw = cliptool.read_answer_from_terminal(parse_rules)
+        if raw is None:
+            raise AutocutError("Claude の返事（JSON）を読み取れませんでした。\n"
                                "返事のコードブロック右上の「コピー」を押してから、もう一度実行してください。")
         look = clean_look(raw)
         sections = {"silence": tempo_settings(results), "title": look["title"], "subtitle": look["subtitle"],

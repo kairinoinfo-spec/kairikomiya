@@ -306,17 +306,56 @@ def write_prompt(path: Path, segments: list, duration: float, cfg: dict) -> bool
     return clipboard(text) is not None
 
 
-def read_pasted_answer() -> list:
-    text = clipboard()
-    if text is None:
-        raise AutocutError("クリップボードを読めませんでした。")
+def parse_answer(text: str):
+    """Claude の返事から {"clips": [...]} を取り出す。読めなければ None"""
+    if not text:
+        return None
     start, end = text.find("{"), text.rfind("}")
+    if start < 0 or end <= start:
+        return None
     try:
-        return json.loads(text[start:end + 1])["clips"]
-    except (ValueError, KeyError, TypeError):
+        data = json.loads(text[start:end + 1])
+    except ValueError:
+        return None
+    clips = data.get("clips") if isinstance(data, dict) else None
+    return clips if isinstance(clips, list) else None
+
+
+def read_answer_from_terminal(parse=None):
+    """ターミナルに直接貼り付けてもらって読む（コピーがうまくいかなかったとき用）"""
+    parse = parse or parse_answer
+    if not sys.stdin.isatty():
+        return None
+    print("\n  コピーされている内容が、Claude の返事ではありませんでした。")
+    print("  代わりに、ここに直接貼り付けられます:")
+    print("    1. Claude の返事のコードブロック右上の「コピー」を押す")
+    print("    2. このターミナルに ⌘V で貼り付ける（貼り付けると、自動で読み込みます）")
+    print("  やめるときは control + C\n")
+    buf = []
+    while True:
+        line = sys.stdin.readline()
+        if not line:
+            break
+        buf.append(line)
+        text = "".join(buf)
+        found = parse(text)
+        if found is not None:
+            print("  ✔ 読み込みました")
+            return found
+        if len(buf) > 2000:
+            break
+    return parse("".join(buf))
+
+
+def read_pasted_answer() -> list:
+    found = parse_answer(clipboard() or "")
+    if found is None:
+        found = read_answer_from_terminal()
+    if found is None:
         raise AutocutError(
-            "コピーされている内容が、Claude の返事（JSON）ではないようです。\n"
+            "Claude の返事（JSON）を読み取れませんでした。\n"
             "Claude の返事のコードブロック右上にある「コピー」を押してから、もう一度実行してください。")
+    return found
 
 
 # ------------------------------------------------------------
