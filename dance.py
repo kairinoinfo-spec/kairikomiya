@@ -87,18 +87,56 @@ def measure_motion(src: Path, meta: dict, n: int):
     count = len(raw) // (w * h)
     if count < 2:
         return fit(np.zeros(1, dtype=np.float32), n), fit(np.full(1, 0.5, dtype=np.float32), n), []
-    frames = np.frombuffer(raw[:count * w * h], dtype=np.uint8).reshape(count, h, w).astype(np.int16)
-    diff = np.abs(frames[1:] - frames[:-1]).astype(np.float32)
-    motion = np.concatenate([[0.0], diff.mean(axis=(1, 2))]).astype(np.float32)
-    cols = diff.sum(axis=1)  # 横方向のどこで動いているか
-    centers = (cols * np.arange(w)[None, :]).sum(axis=1) / (cols.sum(axis=1) + 1e-6) / (w - 1)
-    centers = np.concatenate([[0.5], centers]).astype(np.float32)
+    gray = np.frombuffer(raw[:count * w * h], dtype=np.uint8).reshape(count, h, w)
+    diff = np.abs(gray[1:].astype(np.int16) - gray[:-1].astype(np.int16)).astype(np.float32)
+    change = np.concatenate([[0.0], diff.mean(axis=(1, 2))]).astype(np.float32)
     # カメラの切り替え（画面全体が一気に変わる）は動きとして数えない
-    cut_level = max(np.percentile(motion, 99.5), motion.mean() + 4 * motion.std())
-    cuts = np.where(motion > max(cut_level, 30))[0]
+    cut_level = max(np.percentile(change, 99.5), change.mean() + 4 * change.std())
+    cuts = np.where(change > max(cut_level, 30))[0]
+    body = body_motion(gray)
+    if body is None:  # 人の動きを測る部品がないときは、画面の変化の大きさで代わりにする
+        motion, cols = change, np.concatenate([np.zeros((1, w), np.float32), diff.sum(axis=1)])
+    else:
+        motion, cols = body
+    centers = (cols * np.arange(w)[None, :]).sum(axis=1) / (cols.sum(axis=1) + 1e-6) / (w - 1)
+    centers = centers.astype(np.float32)
     for c in cuts:
-        motion[c] = np.median(motion[max(0, c - 5):c + 6])
-    return fit(motion, n), fit(centers, n), [c * STEP for c in cuts]
+        lo, hi = max(0, c - 5), c + 6
+        motion[c] = np.median(motion[lo:hi])
+        centers[c] = np.median(centers[lo:hi])
+    return fit(motion.astype(np.float32), n), fit(centers, n), [c * STEP for c in cuts]
+
+
+def body_motion(gray):
+    """カメラの動き（横に振る・ズーム・回転）を差し引いた、人そのものの動きの大きさを測る。
+    画面全体の動きを推定して前のコマをその分だけずらして重ね、それでも残る違いを「人の動き」とする。
+    返り値: (動きの大きさ [コマ数], 横方向のどこで動いているか [コマ数 x 幅])。使えなければ None"""
+    try:
+        import cv2
+    except ImportError:
+        return None
+    np = _np()
+    count, h, w = gray.shape
+    gy, gx = np.mgrid[4:h - 4:4, 4:w - 4:4]
+    pts = np.stack([gx.ravel(), gy.ravel()], axis=1).astype(np.float32)
+    m = 4  # 画面の端（ずらしたときに絵がないところ）は見ない
+    motion = np.zeros(count, np.float32)
+    cols = np.zeros((count, w), np.float32)
+    for i in range(1, count):
+        prev, cur = gray[i - 1], gray[i]
+        flow = cv2.calcOpticalFlowFarneback(prev, cur, None, 0.5, 3, 11, 3, 5, 1.1, 0)
+        moved = pts + flow[pts[:, 1].astype(int), pts[:, 0].astype(int)]
+        M, _ = cv2.estimateAffinePartial2D(pts, moved, method=cv2.RANSAC, ransacReprojThreshold=1.0)
+        if M is None:
+            M = np.array([[1, 0, 0], [0, 1, 0]], np.float32)
+        aligned = cv2.warpAffine(prev, M, (w, h), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        d = cv2.absdiff(cur, aligned).astype(np.float32)[m:h - m, m:w - m]
+        d = cv2.GaussianBlur(d, (3, 3), 0)  # 細かいちらつきは数えない
+        flat = np.sort(d.ravel())
+        # 画面の一部（人）がよく動いているかを見たいので、違いの大きい上位2割の平均にする
+        motion[i] = float(flat[-len(flat) // 5:].mean())
+        cols[i, m:w - m] = d.sum(axis=0)
+    return motion, cols
 
 
 # ------------------------------------------------------------
@@ -133,7 +171,9 @@ def analyze(src: Path, meta: dict, cfg: dict) -> dict:
     w = {k: float(cfg["weight_" + k]) for k in ("loud", "beat", "motion")}
     total = sum(w.values()) or 1.0
     score = sum(parts[k] * w[k] for k in parts) / total
-    score[quiet] *= 0.3
+    # 音を重視するほど、無音に近いところ（曲の合間・MC）は盛り上がりに数えない
+    audio_share = (w["loud"] + w["beat"]) / total
+    score[quiet] *= 1 - 0.7 * audio_share
     return {"score": smooth(score, 2.0), "parts": parts, "loud": loud, "fine": fine,
             "centers": centers, "scene_cuts": scene_cuts}
 

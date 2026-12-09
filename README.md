@@ -480,6 +480,8 @@ python3 ~/Desktop/動画自動編集ツール/kairikomiya/clip.py ~/Movies/dance
 （`config.toml` の `[crop]` で止められます）。
 
 盛り上がりの決め方は `config.toml` の `[dance]` で変えられます（本数・長さ・音と動きのどちらを重視するか）。
+最初は**人の動きを重視**する設定です。「動き」は、カメラが振れたりズームしたりする動きを差し引いた、人そのものの動きです。
+音楽の盛り上がりを重視したいときは、`weight_loud = 1.0`、`weight_beat = 1.0`、`weight_motion = 0.5` にします。
 
 ## テロップと字幕
 
