@@ -44,4 +44,9 @@ fi
 # 前の版で、ツールのフォルダの中に作った環境は、もう使わないので消す
 rm -rf .venv
 
+# ドラッグ＆ドロップ用のアイコンを作る（Mac のとき）
+if command -v osacompile >/dev/null 2>&1; then
+  bash ./make_apps.sh || echo "  ※ アイコンは作れませんでした（あとで  bash make_apps.sh  で作れます）"
+fi
+
 echo "✔ 準備ができました"

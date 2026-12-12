@@ -136,6 +136,12 @@ def transcribe(src: Path, meta: dict, cfg: dict) -> list:
 HALLUCINATIONS = ("大きな音楽", "おやすみなさい", "ご視聴ありがとうございました", "音楽", "拍手", "笑")
 
 
+def little_speech(segments: list, duration: float) -> bool:
+    """喋りがほとんどないか（1分あたり60文字未満）"""
+    real = [s for s in segments if s["text"].strip(" 。、.!?！？()（）[]「」") not in HALLUCINATIONS]
+    return sum(len(s["text"]) for s in real) / max(duration / 60, 0.5) < 60
+
+
 def warn_if_little_speech(segments: list, duration: float) -> None:
     """喋りがほとんど聞き取れなかったときに知らせる"""
     real = [s for s in segments if s["text"].strip(" 。、.!?！？()（）[]「」") not in HALLUCINATIONS]
@@ -321,12 +327,12 @@ def parse_answer(text: str):
     return clips if isinstance(clips, list) else None
 
 
-def read_answer_from_terminal(parse=None):
+def read_answer_from_terminal(parse=None, first_line="コピーされている内容が、Claude の返事ではありませんでした。"):
     """ターミナルに直接貼り付けてもらって読む（コピーがうまくいかなかったとき用）"""
     parse = parse or parse_answer
     if not sys.stdin.isatty():
         return None
-    print("\n  コピーされている内容が、Claude の返事ではありませんでした。")
+    print("\n  " + first_line)
     print("  代わりに、ここに直接貼り付けられます:")
     print("    1. Claude の返事のコードブロック右上の「コピー」を押す")
     print("    2. このターミナルに ⌘V で貼り付ける（貼り付けると、自動で読み込みます）")
@@ -801,6 +807,9 @@ def main(argv=None) -> int:
     p.add_argument("--effects", action="store_true",
                    help="（--export のとき）エフェクト・ルールにしたがって、エフェクトを自動でかける")
     p.add_argument("--list", type=Path, help="（--export のとき）別の場所に保存した候補の一覧（CSV）を使う")
+    p.add_argument("--auto", action="store_true",
+                   help="次にやることを自分で判断して、書き出しまで進める（ドラッグ＆ドロップのアプリ用）")
+    p.add_argument("--auto-step", action="store_true", help=argparse.SUPPRESS)
     p.add_argument("--redo", action="store_true", help="（API を使う場合）候補の一覧がすでにあっても、AIに選び直してもらう")
     args = p.parse_args(argv)
 
@@ -810,6 +819,12 @@ def main(argv=None) -> int:
     cfg = autocut.load_config(args.config)
     if src.parent.name == "書き出し" or (src.stem.endswith("_youtube") and src.parent.name.endswith("_autocut")):
         raise AutocutError("これは、このツールで書き出したあとの動画です。元の動画を読み込ませてください。")
+    args.auto = args.auto and not args.auto_step
+    if args.auto_step:
+        args.auto = True  # auto_run の途中の1段階（案内の文だけ変える）
+        args.auto_step_only = True
+    if args.auto and args.export is None and not getattr(args, "auto_step_only", False):
+        return auto_run(src, cfg, args)
     if args.export is not None:
         ensure_module("PIL")  # 文字を描く部品
         ensure_module("cv2", required=False)  # 人物の位置を探す部品。無ければ中央で切り出す
@@ -899,6 +914,8 @@ def main(argv=None) -> int:
         transcript_txt.write_text(
             "\n".join("[{}] {}".format(fmt_clock(s["start"]), s["text"]) for s in segments) + "\n",
             encoding="utf-8")
+    if getattr(args, "auto_step_only", False) and little_speech(segments, meta["duration"]):
+        return 0  # アプリから: 喋りがないので、このあとダンスとして見せ場を探す
     warn_if_little_speech(segments, meta["duration"])
 
     if args.paste:
@@ -914,7 +931,8 @@ def main(argv=None) -> int:
         else:
             print("  1. Claude アプリで新しいチャットを開き、上のファイルをドラッグ＆ドロップして送信する")
         print("  2. 返事のコードブロック右上の「コピー」を押す")
-        print("  3. さっきのコマンドの最後に  --paste  を足して、もう一度実行する")
+        if not getattr(args, "auto", False):
+            print("  3. さっきのコマンドの最後に  --paste  を足して、もう一度実行する")
         return 0
     if not clips:
         raise AutocutError("切り抜きに向いた部分が見つかりませんでした。")
@@ -932,6 +950,85 @@ def main(argv=None) -> int:
     print("  一覧      : " + str(csv_path))
     print("  文字起こし: " + str(transcript_txt))
     return 0
+
+
+def wait_enter(message: str) -> None:
+    print("\n" + message)
+    print("（やめるときは control + C）")
+    try:
+        input()
+    except EOFError:
+        pass
+
+
+def auto_run(src: Path, cfg: dict, args) -> int:
+    """ドラッグ＆ドロップのアプリ用: 今の状態を見て、次にやることを順に進める"""
+    # 追加の部品が入った Python に、最初に切り替えておく（途中で切り替えると最初からやり直しになるため）
+    ensure_module("PIL")
+    ensure_module("numpy")
+    ensure_module("cv2", required=False)
+    base = autocut.base_stem(src, "_clips")
+    out_dir = src.parent / (base + "_clips")
+    csv_path = out_dir / (base + "_candidates.csv")
+    extra = ["--config", str(args.config)] if args.config else []
+
+    def export() -> int:
+        shapes = str(cfg["clips"].get("shape", "tate")).split()
+        return main([str(src), "--export"] + shapes + (["--effects"] if args.effects else []) + extra)
+
+    def confirm_and_export() -> int:
+        wait_enter("候補の一覧ができました: {}\n"
+                   "Numbers で開いて、使わない候補を「いいえ」にしたり、タイトルを直したりできます\n"
+                   "（直したら CSV で同じ名前に上書き保存）。\n"
+                   "このまま書き出すときは Enter を押してください。".format(csv_path))
+        return export()
+
+    if args.dance:
+        if csv_path.exists():
+            print("▶ 前に作った見せ場の一覧があります: " + csv_path.name)
+            print("  探し直すときは r と入力して Enter、そのまま書き出すときは Enter だけ押してください。")
+            try:
+                again = input().strip().lower() == "r"
+            except EOFError:
+                again = False
+            if not again:
+                return export()
+        find_dance_clips(src, cfg)
+        return confirm_and_export()
+
+    if csv_path.exists():
+        print("▶ 候補の一覧があるので、書き出します（一覧: {}）".format(csv_path.name))
+        return export()
+    meta = autocut.probe(src)
+    if meta["duration"] <= WHOLE_MAX:
+        return export()  # 短い動画は、動画全体を1本として書き出す
+
+    # 長い喋りの動画: 文字起こし → Claude に選んでもらう → 書き出す
+    main([str(src), "--auto-step"] + extra)
+    if not csv_path.exists():
+        transcript = out_dir / (base + "_transcript.json")
+        segs = json.loads(transcript.read_text(encoding="utf-8")) if transcript.exists() else []
+        if little_speech(segs, meta["duration"]):
+            print("\n▶ 喋りがほとんどないので、ダンス・ライブとして、音と動きから見せ場を探します")
+            find_dance_clips(src, cfg)
+            return confirm_and_export()
+        wait_enter("Claude アプリで返事が出たら、コードブロック右上の「コピー」を押して、\n"
+                   "このウィンドウに戻って Enter を押してください。")
+        found = parse_answer(clipboard() or "")
+        if found is None:
+            found = read_answer_from_terminal(first_line="コピーされている内容が、まだ Claude の返事ではありませんでした。")
+        if found is None:
+            raise AutocutError("Claude の返事を読み取れませんでした。もう一度、動画をアイコンにドラッグ＆ドロップしてください。")
+        segments = json.loads((out_dir / (base + "_transcript.json")).read_text(encoding="utf-8"))
+        clips = clips_from_answer(found, segments, meta["duration"])
+        if not clips:
+            raise AutocutError("切り抜きに向いた部分が見つかりませんでした。")
+        write_candidates_csv(csv_path, clips)
+        print("✔ 切り抜き候補を {} 本見つけました".format(len(clips)))
+        for i, c in enumerate(clips, 1):
+            print("  {:2d}. {}〜{}（{:.0f}秒） {}".format(
+                i, fmt_clock(c["start"]), fmt_clock(c["end"]), c["end"] - c["start"], c["title"]))
+    return confirm_and_export()
 
 
 def find_dance_clips(src: Path, cfg: dict) -> int:
